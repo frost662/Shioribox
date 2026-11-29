@@ -22,10 +22,20 @@ type autoState struct {
 	recent []*Game
 	err    string
 	busy   bool
+	stats  scanStats
+}
+
+// scanStats says what the last scan saw, so "no new games" can be explained.
+type scanStats struct {
+	Folders   int `json:"folders"`   // watched folders that could be read
+	Found     int `json:"found"`     // games seen in them
+	InLibrary int `json:"inLibrary"` // ...already in the library
+	Removed   int `json:"removed"`   // ...that you removed earlier (only skipped by the background scan)
 }
 
 // autoScan scans every watched folder and adds the games it has not seen before. It returns the games it added.
-func (a *App) autoScan() []*Game {
+// The background scan leaves out games the user removed earlier; a scan the user asked for ("Scan now") adds them back.
+func (a *App) autoScan(manual bool) []*Game {
 	a.auto.scan.Lock()
 	defer a.auto.scan.Unlock()
 	a.auto.mu.Lock()
@@ -54,14 +64,25 @@ func (a *App) autoScan() []*Game {
 	}
 	var add []found
 	var errs []string
+	var st scanStats
 	for _, f := range folders {
 		res, err := scanLibrary(f, known)
 		if err != nil {
 			errs = append(errs, filepath.Base(f)+": "+err.Error())
 			continue
 		}
+		st.Folders++
 		for _, it := range res.Items {
-			if it.Exists || it.Chosen == "" || seen[normPath(it.Chosen)] || known[normPath(it.Chosen)] {
+			if it.Chosen == "" {
+				continue
+			}
+			st.Found++
+			if it.Exists || known[normPath(it.Chosen)] {
+				st.InLibrary++
+				continue
+			}
+			if seen[normPath(it.Chosen)] && !manual {
+				st.Removed++
 				continue
 			}
 			fd := found{title: it.Title, exe: it.Chosen}
@@ -74,13 +95,24 @@ func (a *App) autoScan() []*Game {
 	}
 	var created []*Game
 	if len(add) > 0 {
+		seenNow := map[string]bool{}
+		a.store.View(func(l *Library) {
+			for _, p := range l.Settings.AutoSeen {
+				seenNow[normPath(p)] = true
+			}
+		})
 		a.store.Update(func(l *Library) error {
 			for _, fd := range add {
 				g := &Game{ID: newID(), Title: strings.TrimSpace(fd.title), ExePath: fd.exe, Locale: locale, AddedAt: time.Now()}
 				normalize(g)
 				l.Games = append(l.Games, g)
 				created = append(created, g)
-				l.Settings.AutoSeen = append(l.Settings.AutoSeen, fd.all...)
+				for _, x := range fd.all {
+					if k := normPath(x); !seenNow[k] {
+						seenNow[k] = true
+						l.Settings.AutoSeen = append(l.Settings.AutoSeen, x)
+					}
+				}
 			}
 			return nil
 		})
@@ -89,6 +121,7 @@ func (a *App) autoScan() []*Game {
 	a.auto.busy = false
 	a.auto.last = time.Now()
 	a.auto.err = strings.Join(errs, "; ")
+	a.auto.stats = st
 	if len(created) > 0 {
 		a.auto.seq++
 		a.auto.recent = created
@@ -103,7 +136,7 @@ func (a *App) autoLoop() {
 		var n int
 		a.store.View(func(l *Library) { n = len(l.Settings.WatchFolders) })
 		if n > 0 {
-			if c := a.autoScan(); len(c) > 0 {
+			if c := a.autoScan(false); len(c) > 0 {
 				logf("auto-add: added %d game(s)", len(c))
 			}
 		}
@@ -131,7 +164,7 @@ func (a *App) autoStatus() map[string]any {
 	if recent == nil {
 		recent = []*Game{}
 	}
-	return map[string]any{"folders": folders, "lookupOff": off, "last": last, "seq": a.auto.seq, "recent": recent, "error": a.auto.err, "busy": a.auto.busy}
+	return map[string]any{"folders": folders, "lookupOff": off, "last": last, "seq": a.auto.seq, "recent": recent, "error": a.auto.err, "busy": a.auto.busy, "stats": a.auto.stats}
 }
 
 func (a *App) autoRoutes(mux *http.ServeMux) {
@@ -170,7 +203,7 @@ func (a *App) autoRoutes(mux *http.ServeMux) {
 	})
 	// scan now and wait for the result
 	mux.HandleFunc("POST /api/auto-add/scan", func(w http.ResponseWriter, r *http.Request) {
-		created := a.autoScan()
+		created := a.autoScan(true)
 		st := a.autoStatus()
 		st["added"] = len(created)
 		writeJSON(w, 200, st)

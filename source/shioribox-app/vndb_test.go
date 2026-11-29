@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/rand"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 )
 
@@ -77,7 +79,7 @@ func TestRecommend(t *testing.T) {
 	vndbBase = srv.URL
 	defer func() { vndbBase = old }()
 	games := []*Game{{VNDBID: "v1", Title: "A", Rating: 9}, {VNDBID: "v2", Title: "B", Rating: 8, Favorite: true}, {Title: "no link", Rating: 10}}
-	rec, err := recommend(games)
+	rec, err := recommend(games, rand.New(rand.NewSource(1)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,8 +89,13 @@ func TestRecommend(t *testing.T) {
 	if len(rec.Tags) != 2 || rec.Tags[0] == "ADV" || rec.Tags[0] == "Spoilery" {
 		t.Fatalf("tags %v", rec.Tags)
 	}
-	if _, err := recommend(games[:1]); err == nil {
+	// a library with no VNDB-linked games has nothing to go on
+	if _, err := recommend(games[2:], rand.New(rand.NewSource(1))); err == nil {
 		t.Fatal("expected not-enough-data error")
+	}
+	// a single linked game, however it is rated, is enough to start from
+	if _, err := recommend([]*Game{{VNDBID: "v1", Title: "A"}}, rand.New(rand.NewSource(1))); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -143,5 +150,37 @@ func TestCharDetail(t *testing.T) {
 	}
 	if _, err := vndbCharDetail("c1;x"); err == nil {
 		t.Fatal("bad id accepted")
+	}
+}
+
+func TestSeedGamesVaryAndFavourHighRated(t *testing.T) {
+	var games []*Game
+	for i := 0; i < 30; i++ {
+		games = append(games, &Game{VNDBID: "v" + strconv.Itoa(100+i), Title: "G" + strconv.Itoa(i)})
+	}
+	games = append(games, &Game{Title: "no link"})
+	first := map[string]bool{}
+	for s := int64(0); s < 10; s++ {
+		got := seedGames(games, rand.New(rand.NewSource(s)), 8)
+		if len(got) != 8 {
+			t.Fatalf("%d seeds", len(got))
+		}
+		first[got[0].id] = true
+	}
+	if len(first) < 4 {
+		t.Fatalf("picks barely change between refreshes: %v", first)
+	}
+	// a favourite rated 10 is picked far more often than an unrated game
+	fav := &Game{VNDBID: "v1", Title: "Fav", Rating: 10, Favorite: true, Status: "completed"}
+	n := 0
+	for s := int64(0); s < 200; s++ {
+		for _, g := range seedGames(append([]*Game{fav}, games...), rand.New(rand.NewSource(s)), 4) {
+			if g.id == "v1" {
+				n++
+			}
+		}
+	}
+	if n < 70 { // about 45% when picking 4 of 31, against 13% for an ordinary game
+		t.Fatalf("favourite picked only %d/200 times", n)
 	}
 }

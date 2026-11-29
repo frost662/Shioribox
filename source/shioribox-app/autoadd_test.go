@@ -60,17 +60,28 @@ func TestAutoAdd(t *testing.T) {
 		l.Games = keep
 		return nil
 	})
-	if _, m = call("POST", "/api/auto-add/scan", ""); m["added"] != float64(0) {
-		t.Fatalf("removed game came back: %v", m)
+	if c := a.autoScan(false); len(c) != 0 {
+		t.Fatalf("removed game came back in the background scan: %v", c)
+	}
+	if a.auto.stats.Removed != 1 || a.auto.stats.InLibrary != 1 || a.auto.stats.Found != 2 {
+		t.Fatalf("%+v", a.auto.stats)
 	}
 	// a newly installed game is picked up
 	mkGame(t, lib, "Other", "Fate")
-	if _, m = call("POST", "/api/auto-add/scan", ""); m["added"] != float64(1) || m["seq"] != float64(2) {
-		t.Fatalf("%v", m)
+	if c := a.autoScan(false); len(c) != 1 || a.auto.seq != 2 {
+		t.Fatalf("%v", c)
 	}
 	n := 0
 	st.View(func(l *Library) { n = len(l.Games) })
 	if n != 2 {
+		t.Fatalf("%d games", n)
+	}
+	// "Scan now" is an explicit ask: the game removed earlier comes back, and the result says what was seen
+	if _, m = call("POST", "/api/auto-add/scan", ""); m["added"] != float64(1) || m["stats"].(map[string]any)["found"] != float64(3) {
+		t.Fatalf("%v", m)
+	}
+	st.View(func(l *Library) { n = len(l.Games) })
+	if n != 3 {
 		t.Fatalf("%d games", n)
 	}
 	// saving the ordinary settings must not wipe the watched folders

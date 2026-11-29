@@ -3,12 +3,16 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"math"
+	"math/rand"
 	"sort"
 	"strings"
 )
 
-// Recommendations: find what the games you liked have in common (their VNDB tags), then ask VNDB
-// for well-voted games that share those tags and are not in your library yet.
+// Recommendations: pick a random handful of the games in your library (the ones you rated highly or
+// favourited are more likely to be picked), find what they have in common (their VNDB tags), then ask
+// VNDB for well-voted games that share some of those tags and are not in your library yet.
+// Every call makes a fresh random pick, so refreshing gives different suggestions.
 
 type Recommendation struct {
 	Results []VNDBResult `json:"results"`
@@ -21,30 +25,40 @@ type likedGame struct {
 	w         float64
 }
 
-// likedGames picks library games with a VNDB id that the user seems to like, strongest first.
-func likedGames(games []*Game) []likedGame {
-	var out []likedGame
+// seedGames picks up to n library games that have a VNDB id. Every game can be picked; games you rated
+// highly, favourited or completed are more likely, ones you rated low less likely.
+func seedGames(games []*Game, rng *rand.Rand, n int) []likedGame {
+	type pick struct {
+		g   likedGame
+		key float64
+	}
+	var all []pick
 	for _, g := range games {
 		if !reVNID.MatchString(g.VNDBID) {
 			continue
 		}
-		w := 0.0
-		switch {
-		case g.Rating >= 7:
-			w = g.Rating - 5
-		case g.Rating == 0 && g.Status == "completed":
-			w = 3
+		w := 1.0
+		if g.Rating >= 7 {
+			w += (g.Rating - 5) / 2
+		} else if g.Rating > 0 && g.Rating < 5 {
+			w = 0.3
 		}
 		if g.Favorite {
-			w += 2
+			w++
 		}
-		if w > 0 {
-			out = append(out, likedGame{strings.ToLower(g.VNDBID), g.Title, w})
+		if g.Status == "completed" {
+			w += 0.5
 		}
+		// weighted random sampling without replacement (Efraimidis–Spirakis)
+		all = append(all, pick{likedGame{strings.ToLower(g.VNDBID), g.Title, w}, math.Pow(rng.Float64(), 1/w)})
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].w > out[j].w })
-	if len(out) > 25 {
-		out = out[:25]
+	sort.SliceStable(all, func(i, j int) bool { return all[i].key > all[j].key })
+	if len(all) > n {
+		all = all[:n]
+	}
+	out := make([]likedGame, len(all))
+	for i, p := range all {
+		out[i] = p.g
 	}
 	return out
 }
@@ -106,10 +120,10 @@ func topTags(raw []byte, liked []likedGame) ([]tagScore, error) {
 	return out, nil
 }
 
-func recommend(games []*Game) (*Recommendation, error) {
-	liked := likedGames(games)
-	if len(liked) < 2 {
-		return nil, errors.New("not enough to go on yet — rate at least two games 7 or higher (or mark them completed or favorite) that have a VNDB link, and recommendations will appear")
+func recommend(games []*Game, rng *rand.Rand) (*Recommendation, error) {
+	liked := seedGames(games, rng, 8)
+	if len(liked) < 1 {
+		return nil, errors.New("nothing to base suggestions on yet — add a few visual novels to your library (use “Find on VNDB” on a game so it has a VNDB link) and recommendations will appear")
 	}
 	var idf []any
 	for _, l := range liked {
@@ -120,7 +134,7 @@ func recommend(games []*Game) (*Recommendation, error) {
 		filter = append([]any{"or"}, idf...)
 	}
 	raw, err := vndbPost("/vn", map[string]any{
-		"filters": filter, "fields": "id,tags.id,tags.name,tags.rating,tags.spoiler,tags.category", "results": 25,
+		"filters": filter, "fields": "id,tags.id,tags.name,tags.rating,tags.spoiler,tags.category", "results": 10,
 	})
 	if err != nil {
 		return nil, err
@@ -130,13 +144,23 @@ func recommend(games []*Game) (*Recommendation, error) {
 		return nil, err
 	}
 	if len(tags) < 2 {
-		return nil, errors.New("the games you liked don't share enough VNDB tags yet")
+		return nil, errors.New("couldn't find enough VNDB tags on the games picked this time — try Refresh")
 	}
 	if len(tags) > 8 {
 		tags = tags[:8]
 	}
-	// a few queries over pairs of your strongest tags: specific enough to be relevant
-	pairs := [][2]int{{0, 1}, {0, 2}, {1, 2}, {0, 3}}
+	// a few queries over random pairs of the strongest tags, each on a random page: specific enough to be
+	// relevant, different every time
+	var pairs [][2]int
+	for x := 0; x < len(tags) && x < 6; x++ {
+		for y := x + 1; y < len(tags) && y < 6; y++ {
+			pairs = append(pairs, [2]int{x, y})
+		}
+	}
+	rng.Shuffle(len(pairs), func(i, j int) { pairs[i], pairs[j] = pairs[j], pairs[i] })
+	if len(pairs) > 5 {
+		pairs = pairs[:5]
+	}
 	own := map[string]bool{}
 	for _, g := range games {
 		own[strings.ToLower(g.VNDBID)] = true
@@ -152,7 +176,7 @@ func recommend(games []*Game) (*Recommendation, error) {
 			continue
 		}
 		f := []any{"and", []any{"tag", "=", tags[pr[0]].id}, []any{"tag", "=", tags[pr[1]].id}, []any{"votecount", ">=", 100}}
-		res, _, err := vndbVN(f, "rating", true, 1, 20)
+		res, _, err := vndbVN(f, "rating", true, 1+rng.Intn(3), 20)
 		if err != nil {
 			return nil, err
 		}
@@ -172,14 +196,23 @@ func recommend(games []*Game) (*Recommendation, error) {
 		}
 		return n
 	}
-	sort.SliceStable(cands, func(i, j int) bool {
-		if mi, mj := match(cands[i]), match(cands[j]); mi != mj {
-			return mi > mj
-		}
-		return cands[i].Rating > cands[j].Rating
-	})
+	// relevant ones first, but with enough chance in the order that each refresh looks different
+	score := map[string]float64{}
+	for _, r := range cands {
+		score[r.ID] = float64(match(r)) + rng.Float64()*2.5
+	}
+	sort.SliceStable(cands, func(i, j int) bool { return score[cands[i].ID] > score[cands[j].ID] })
 	if len(cands) > 24 {
 		cands = cands[:24]
+	}
+	if len(cands) == 0 { // an unlucky page: fall back to the first page of the best pair
+		if res, _, err := vndbVN([]any{"and", []any{"tag", "=", tags[0].id}, []any{"tag", "=", tags[1].id}, []any{"votecount", ">=", 100}}, "rating", true, 1, 20); err == nil {
+			for _, r := range res {
+				if !own[r.ID] {
+					cands = append(cands, r)
+				}
+			}
+		}
 	}
 	rec := &Recommendation{Results: cands, Tags: []string{}, Games: []string{}}
 	for i, t := range tags {

@@ -136,7 +136,7 @@ function renderSide() {
     ${navb('library', 'library', 'Library', lib && !S.fav)}
     ${h`<button class="rbtn ${lib && S.fav ? 'on' : ''}" data-act="nav-fav" title="Favorites" aria-label="Favorites">${icon('star')}<span>Favorites</span></button>`}
     ${navb('discover', 'search', 'Discover', S.view === 'discover')}
-    ${navb('anime', 'play', 'Anime', S.view === 'anime')}
+    ${S.lib.settings.animeUnlocked ? navb('anime', 'play', 'Anime', S.view === 'anime') : ''}
     ${navb('stats', 'chart', 'Stats', S.view === 'stats')}
     <div class="rail-gap"></div>
     ${navb('settings', 'gear', 'Settings', S.view === 'settings')}
@@ -308,6 +308,12 @@ function renderDiscover() {
       <button class="btn primary big" data-act="dc-go" style="width:100%;justify-content:center;margin-top:14px">${icon('search')}Search</button>
     </aside><div id="dc-res" class="dcb-${d.blur}"></div></div>`;
 }
+// adding one particular tag on Discover shows the Anime page in the sidebar (checked by the server, quietly)
+async function animeKnock(name) {
+  if (S.lib.settings.animeUnlocked) return;
+  try { await api('POST', '/api/anime-access', { code: name }); } catch { return; }
+  await load(); toast('Anime page unlocked', 'ok');
+}
 function dcChips() {
   const c = $('#dc-chips'); if (!c) return;
   setHTML(c, h`${S.dc.tags.map(t => h`<span class="tagchip">${t.name}<button class="icon-btn" data-act="dc-untag" data-id="${t.id}" aria-label="Remove tag ${t.name}">${icon('x')}</button></span>`)}`);
@@ -353,7 +359,7 @@ function dcRecView() {
   if (d.recBusy) return setHTML(box, h`<p class="muted" style="text-align:center;margin-top:30px">Finding games you might like…</p>`);
   if (d.recErr) return setHTML(box, h`<p style="margin-top:20px">${d.recErr}</p><button class="btn" data-act="dc-rec-refresh">Try again</button>`);
   if (!d.rec) return setHTML(box, h``);
-  setHTML(box, h`<div class="panel" style="margin-bottom:6px"><div class="tiny muted">Based on games you liked: ${d.rec.games.join(', ')}</div><div class="tiny muted" style="margin-top:4px">Shared tags: ${d.rec.tags.join(', ')}</div><div style="margin-top:8px"><button class="btn sm" data-act="dc-rec-refresh">Refresh</button></div></div>
+  setHTML(box, h`<div class="panel" style="margin-bottom:6px"><div class="tiny muted">Picked at random from your library this time, starting from: ${d.rec.games.join(', ')}</div><div class="tiny muted" style="margin-top:4px">Common tags: ${d.rec.tags.join(', ')}</div><div style="margin-top:8px"><button class="btn sm" data-act="dc-rec-refresh">🎲 Refresh</button></div></div>
     ${d.rec.results.length ? h`<div class="dc-grid">${d.rec.results.map(dcCard)}</div>` : h`<p class="muted" style="text-align:center;margin-top:30px">No new matches found — everything popular with those tags is already in your library.</p>`}`);
 }
 const dcParams = () => { const d = S.dc; return JSON.stringify([d.q, d.tags.map(t => t.id), d.platform, d.lang, d.olang, d.sort, d.reverse, d.producer && d.producer.id]); };
@@ -447,7 +453,7 @@ async function dcDetail(id, trail = []) {
     else if (k === 'open') api('POST', '/api/open-url', { url: 'https://vndb.org/' + dlg.vn.id }).catch(err => toast(err.message, 'err'));
     else if (k === 'shot') { dlg.shot = +b.dataset.i; draw(); }
     else if (k === 'shot-x') { dlg.shot = null; draw(); }
-    else if (k === 'tag') { S.dc.tags.push({ id: b.dataset.id, name: b.dataset.name }); S.dc.mode = 'search'; S.view = 'discover'; dlg.close(); render(); dcSearch(false); }
+    else if (k === 'tag') { animeKnock(b.dataset.name); S.dc.tags.push({ id: b.dataset.id, name: b.dataset.name }); S.dc.mode = 'search'; S.view = 'discover'; dlg.close(); render(); dcSearch(false); }
     else if (k === 'rel') { dlg.close(); dcDetail(b.dataset.id, [...dlg.trail, { id: dlg.vn.id, title: dlg.vn.title }]); }
     else if (k === 'back') { const t = dlg.trail.slice(), p = t.pop(); dlg.close(); dcDetail(p.id, t); }
     else if (k === 'char') charDetail(b.dataset.id, dlg.spoil, [...dlg.trail, { id: dlg.vn.id, title: dlg.vn.title }]);
@@ -663,8 +669,9 @@ function renderSettings() {
       <label class="chk" style="margin-bottom:12px"><input type="checkbox" id="s-auto" ${st.autoBackup ? 'checked' : ''}>Back up a game’s saves automatically when it closes</label>
       <label class="f"><span>Keep this many automatic backups per game (0 = keep all)</span><input type="number" id="s-keep" min="0" value="${st.backupKeep}"></label></div>
     <div class="row" style="margin-bottom:18px"><button class="btn primary" data-act="save-settings">Save settings</button></div>
-    <div class="panel"><h2>Auto-add games</h2><p class="muted" style="margin-top:0">Pick the folders where you keep your visual novels. ShioriBox looks through them (including nested folders) when it starts, every 15 minutes while it's open, and whenever you press Scan now, and adds any game it hasn't seen before. A game you remove from the library is not added again.</p>
+    <div class="panel"><h2>Auto-add games</h2><p class="muted" style="margin-top:0">Pick the folders where you keep your visual novels. ShioriBox looks through them (including nested folders) when it starts, every 15 minutes while it's open, and whenever you press Scan now, and adds any game it hasn't seen before. The automatic scans leave out games you removed from the library; Scan now adds them back.</p>
       <div id="auto-box"><p class="muted">Loading…</p></div></div>
+    ${st.animeUnlocked ? h`<div class="panel"><h2>Anime page</h2><p class="muted" style="margin-top:0">The Anime page is shown in the sidebar until you close ShioriBox. Lock it to hide it sooner.</p><button class="btn" data-act="anime-lock">Lock it again</button></div>` : ''}
     <div class="panel"><h2>Privacy hotkey</h2><p class="muted" style="margin-top:0">One key combination that instantly blurs ShioriBox and hides it in the system tray — from anywhere, even while another program is in front. Nothing closes: your place, running games and play timers carry on. Press it again (or click the tray icon) to bring the app back; it stays blurred until you click it.</p>
       <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center"><button class="btn" id="pk-btn" data-act="pk-set" style="min-width:190px">${st.panicKey || 'Not set — click to choose'}</button>${st.panicKey ? h`<button class="btn sm" data-act="pk-clear">Remove</button><button class="btn sm" data-act="pk-test">Try it now</button>` : ''}</div>
       <p class="hint" id="pk-st" style="margin:8px 0 14px">Click the button, then press the keys you want, for example Ctrl + Alt + H. Esc cancels.</p>
@@ -695,6 +702,7 @@ function renderSettings() {
 
 /* ---------- main render ---------- */
 function render() {
+  if (S.view === 'anime' && !S.lib.settings.animeUnlocked) S.view = 'home'; // the page is locked
   document.body.classList.toggle('reveal', !!S.lib.settings.revealOnHover);
   renderSide();
   const m = $('#main');
@@ -767,8 +775,9 @@ function drawAuto() {
   setHTML(box, h`${a.folders.length ? h`<div class="auto-list">${a.folders.map((f, i) => h`<div class="auto-row"><code>${f}</code><button class="btn sm" data-act="auto-del" data-i="${i}">Remove</button></div>`)}</div>` : h`<p class="muted" style="margin:0 0 10px">No folders yet.</p>`}
     <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center"><button class="btn primary" data-act="auto-add">Add folder…</button>${a.folders.length ? h`<button class="btn" data-act="auto-scan" ${a.busy ? 'disabled' : ''}>${a.busy ? 'Scanning…' : 'Scan now'}</button>` : ''}</div>
     <label class="chk" style="margin-top:12px"><input type="checkbox" id="auto-lookup" ${a.lookupOff ? '' : 'checked'}>Look up details &amp; covers on VNDB for games added this way</label>
-    <p class="hint" style="margin-bottom:0" id="auto-st" ${a.error ? 'style="color:var(--bad)"' : ''}>${a.error ? a.error : a.last ? 'Last scan: ' + when + '.' : a.folders.length ? 'Not scanned yet.' : ''}</p>`);
+    <p class="hint" style="margin-bottom:0" id="auto-st" ${a.error ? 'style="color:var(--bad)"' : ''}>${a.error ? a.error : a.last ? 'Last scan: ' + when + '.' + scanNote(a.stats) : a.folders.length ? 'Not scanned yet.' : ''}</p>`);
 }
+const scanNote = st => !st || !st.folders ? '' : ` Found ${st.found} game${st.found === 1 ? '' : 's'}, ${st.inLibrary} already in your library${st.removed ? `, ${st.removed} you removed earlier (Scan now adds them back)` : ''}.`;
 async function loadAuto() {
   try { S.auto = await api('GET', '/api/auto-add'); } catch { return; }
   drawAuto();
@@ -783,7 +792,8 @@ async function runAutoScan() {
     const d = await api('POST', '/api/auto-add/scan', {});
     S.auto = d; S.autoSeq = d.seq;
     await load();
-    toast(d.added ? `Added ${d.added} new game${d.added === 1 ? '' : 's'}` : 'No new games found', d.added ? 'ok' : '');
+    const st = d.stats || {};
+    toast(d.added ? `Added ${d.added} new game${d.added === 1 ? '' : 's'}` : d.error ? 'Couldn\'t scan: ' + d.error : !st.folders ? 'No watched folder could be read' : st.found ? `No new games: all ${st.found} found ${st.found === 1 ? 'is' : 'are'} already in your library` : 'No games found in your watched folders', d.added ? 'ok' : '');
     if (d.added && !d.lookupOff) enrichAll(d.recent);
   } catch (e) { toast(e.message, 'err'); if (S.auto) S.auto.busy = false; }
   drawAuto();
@@ -2128,7 +2138,7 @@ const acts = {
   'dc-go': () => dcSearch(false),
   'dc-back': () => dcBack(),
   'dc-more': () => dcSearch(true),
-  'dc-addtag': el => { S.dc.tags.push({ id: el.dataset.id, name: el.dataset.name }); S.dc.sug = []; $('#dc-tag').value = ''; dcChips(); dcSug(); dcSearch(false); },
+  'dc-addtag': el => { animeKnock(el.dataset.name); S.dc.tags.push({ id: el.dataset.id, name: el.dataset.name }); S.dc.sug = []; $('#dc-tag').value = ''; dcChips(); dcSug(); dcSearch(false); },
   'dc-untag': el => { S.dc.tags = S.dc.tags.filter(t => t.id !== el.dataset.id); dcChips(); dcSearch(false); },
   'dc-add': guard(async el => { el.disabled = true; await dcAdd(el.dataset.id); dcFill(); }),
   'dc-detail': el => dcDetail(el.dataset.id),
@@ -2180,6 +2190,7 @@ const acts = {
   'pick-lp': guard(async () => { const p = await pickPath({ mode: 'file', start: $('#s-lp').value, title: 'Choose your locale emulator program' }); if (p) $('#s-lp').value = p; }),
   'pick-le': guard(async () => { const p = await pickPath({ mode: 'dir', start: $('#s-le').value, title: 'Choose the Locale Emulator folder (contains LEProc.exe)' }); if (p) $('#s-le').value = p; }),
   'pick-wrapper': guard(async () => { const p = await pickPath({ mode: 'file', exts: '.exe,.bat,.cmd', start: $('#s-wp').value, title: 'Choose the launcher program' }); if (p) $('#s-wp').value = p; }),
+  'anime-lock': guard(async () => { await api('DELETE', '/api/anime-access'); if (S.view === 'anime') S.view = 'home'; await load(); toast('Anime page hidden', 'ok'); }),
   'save-settings': guard(async () => {
     await api('PUT', '/api/settings', { revealOnHover: $('#s-reveal').checked, localeEngine: 'jle', localePath: $('#s-lp') ? $('#s-lp').value.trim() : st0().localePath, localeArgs: $('#s-la') ? $('#s-la').value.trim() : st0().localeArgs, defaultLocale: $('#s-dloc').value, theme: $('#s-theme').value, wrapperPath: $('#s-wp').value.trim(), wrapperArgs: $('#s-wa').value.trim() || '-run {exe}', autoBackup: $('#s-auto').checked, backupKeep: +$('#s-keep').value || 0, minSessionSec: +$('#s-min').value || 5 });
     await load(); toast('Settings saved', 'ok');

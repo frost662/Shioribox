@@ -75,6 +75,7 @@ type Settings struct {
 	// auto-add: folders scanned for new games (see autoadd.go)
 	WatchFolders  []string `json:"watchFolders"`
 	AutoSeen      []string `json:"autoSeen"`      // programs auto-add has already handled, so a removed game is not added again
+	AnimeUnlocked bool     `json:"animeUnlocked"` // the sidebar Anime page is shown (unlocked by adding a secret tag on Discover; cleared at every start)
 	AutoLookupOff bool     `json:"autoLookupOff"` // true = don't look up VNDB details for auto-added games
 
 	// update check (see update.go)

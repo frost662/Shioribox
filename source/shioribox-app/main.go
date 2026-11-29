@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"math/rand"
 	"net"
 	"net/http"
 	neturl "net/url"
@@ -25,7 +26,7 @@ import (
 //go:embed web
 var webFS embed.FS
 
-const version = "1.22.0"
+const version = "1.22.1"
 
 type App struct {
 	auto    autoState
@@ -172,6 +173,8 @@ func main() {
 		log.Fatalf("cannot open data dir %s: %v", dataDir, err)
 	}
 	app := &App{store: st, dataDir: dataDir, port: *port, run: newRunner()}
+	// the Anime page is only unlocked for as long as the app stays open: every start begins locked
+	st.Update(func(l *Library) error { l.Settings.AnimeUnlocked = false; return nil })
 	if v := os.Getenv("SHIORIBOX_VNDB_API"); v != "" {
 		vndbBase = v // testing aid
 	}
@@ -670,7 +673,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("GET /api/vndb/recommend", func(w http.ResponseWriter, r *http.Request) {
 		var games []*Game
 		a.store.View(func(l *Library) { games = append(games, l.Games...) })
-		rec, err := recommend(games)
+		rec, err := recommend(games, rand.New(rand.NewSource(time.Now().UnixNano())))
 		if err != nil {
 			fail(w, 422, err.Error())
 			return
@@ -855,7 +858,7 @@ func (a *App) routes() http.Handler {
 			in.BgImage, in.BgBlur, in.BgOverlay, in.BgPanel, in.BgPos = l.Settings.BgImage, l.Settings.BgBlur, l.Settings.BgOverlay, l.Settings.BgPanel, l.Settings.BgPos
 			in.PanicKey, in.PanicTapKey, in.PanicTaps = l.Settings.PanicKey, l.Settings.PanicTapKey, l.Settings.PanicTaps // own endpoints
 			in.WatchFolders, in.AutoSeen, in.AutoLookupOff = l.Settings.WatchFolders, l.Settings.AutoSeen, l.Settings.AutoLookupOff
-			in.UpdateSkip = l.Settings.UpdateSkip
+			in.UpdateSkip, in.AnimeUnlocked = l.Settings.UpdateSkip, l.Settings.AnimeUnlocked
 			l.Settings = in
 			return nil
 		})
@@ -1048,6 +1051,7 @@ func (a *App) routes() http.Handler {
 	a.animeListRoutes(mux)
 	a.animeInfoRoutes(mux)
 	a.animeHistoryRoutes(mux)
+	a.animeAccessRoutes(mux)
 	a.streamRoutes(mux)
 	a.panicRoutes(mux)
 	a.autoRoutes(mux)
