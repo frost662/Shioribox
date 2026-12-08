@@ -26,7 +26,7 @@ import (
 //go:embed web
 var webFS embed.FS
 
-const version = "1.23.0"
+const version = "1.23.1"
 
 type App struct {
 	auto    autoState
