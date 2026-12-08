@@ -22,7 +22,7 @@ func TestGuides(t *testing.T) {
 	if err != nil || tg.Kind != "text" {
 		t.Fatalf("%+v %v", tg, err)
 	}
-	if txt, err := a.guideText("g1", tg.ID); err != nil || txt != "日本語" {
+	if txt, _, err := a.guideText("g1", tg.ID, false); err != nil || txt != "日本語" {
 		t.Fatalf("decoded %q %v", txt, err)
 	}
 	if _, err := a.addGuide("g1", "x.exe", []byte("MZ\x00\x00binary")); err == nil {
@@ -54,5 +54,53 @@ func TestDecodeText(t *testing.T) {
 	}
 	if decodeText([]byte("日本")) != "日本" {
 		t.Fatal("utf8")
+	}
+}
+
+func TestGuideEditKeepsOriginal(t *testing.T) {
+	d := t.TempDir()
+	st, _ := newStore(d)
+	a := &App{store: st, dataDir: d}
+	st.Update(func(l *Library) error { l.Games = append(l.Games, &Game{ID: "g1", Title: "A"}); return nil })
+	g, err := a.addGuide("g1", "walk.txt", []byte("line one\nline two"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig := filepath.Join(a.guideDir("g1"), g.File)
+	if err := a.saveGuideEdit("g1", g.ID, "line one\nline 2 (edited)\n日本語"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(orig); string(b) != "line one\nline two" {
+		t.Fatalf("original was changed: %q", b)
+	}
+	if txt, ed, err := a.guideText("g1", g.ID, false); err != nil || !ed || txt != "line one\nline 2 (edited)\n日本語" {
+		t.Fatalf("edited read: %q %v %v", txt, ed, err)
+	}
+	if txt, ed, _ := a.guideText("g1", g.ID, true); ed || txt != "line one\nline two" {
+		t.Fatalf("original read: %q %v", txt, ed)
+	}
+	st.View(func(l *Library) {
+		if !l.Games[0].Guides[0].Edited {
+			t.Fatal("edited flag not set")
+		}
+	})
+	if err := a.saveGuideEdit("g1", g.ID, string(make([]byte, maxGuideText+1))); err == nil {
+		t.Fatal("oversized text accepted")
+	}
+	if err := a.revertGuideEdit("g1", g.ID); err != nil {
+		t.Fatal(err)
+	}
+	if txt, ed, _ := a.guideText("g1", g.ID, false); ed || txt != "line one\nline two" {
+		t.Fatalf("after revert: %q %v", txt, ed)
+	}
+	if err := a.saveGuideEdit("g1", g.ID, "again"); err != nil {
+		t.Fatal(err)
+	}
+	a.removeGuide("g1", g.ID)
+	if _, err := os.Stat(a.editPath("g1", g.File)); err == nil {
+		t.Fatal("edited file left behind after removing the guide")
+	}
+	if err := a.saveGuideEdit("g1", "nope", "x"); err == nil {
+		t.Fatal("edit of a missing guide accepted")
 	}
 }

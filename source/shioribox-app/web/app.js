@@ -989,6 +989,7 @@ function openGame(id, tab = 'overview') {
   dlg.el.dataset.gid = id || '';
   if (id) dlg.el.classList.add('gamepage');
   dlg.rerender = () => {
+    if (dlg.editor) { dlg.editor.destroy(); dlg.editor = null; dlg.keepEditor = null; }
     const g = id ? game(id) : null;
     if (id && !g) return dlg.close();
     dlg.el.style.setProperty('--gcover', g && g.cover ? `url("/covers/${g.cover}")` : 'none');
@@ -1713,9 +1714,24 @@ function viewGuides(dlg, g) {
     guideZoomInit(dlg);
     guideMarksInit(dlg, g, cur);
   } else if (cur) {
-    setHTML(dlg.body, h`<div class="row" style="justify-content:space-between;margin-bottom:10px;flex-wrap:wrap"><button class="btn sm" data-x="gback">← All guides</button><b style="min-width:0;overflow:hidden;text-overflow:ellipsis">${cur.name}</b><span class="row" style="gap:6px"><button class="btn sm" data-x="gfont" data-d="-1" aria-label="Zoom out">A−</button><span class="zpct" id="zpct">${Math.round((dlg.gfs || 14) / 14 * 100)}%</span><button class="btn sm" data-x="gfont" data-d="1" aria-label="Zoom in">A+</button><button class="btn sm" data-x="gfont" data-d="0">Reset</button></span></div><pre class="gtext" id="gtext" tabindex="0" style="font-size:${dlg.gfs || 14}px">Loading…</pre><div class="tiny muted" style="margin-top:6px">Ctrl + mouse wheel or + / − to zoom the text</div>`);
-    guideTextZoomInit(dlg);
-    api('GET', `/api/games/${g.id}/guides/${cur.id}/text`).then(r => { const p = $('#gtext', dlg.el); if (p) p.textContent = r.text; }).catch(e => { const p = $('#gtext', dlg.el); if (p) p.textContent = e.message; });
+    setHTML(dlg.body, h`<div class="row" style="margin-bottom:10px"><button class="btn sm" data-x="gback">← All guides</button></div><div id="gedhost"><p class="muted">Loading…</p></div>`);
+    const dkey = `sb-gdraft:${g.id}:${cur.id}`, host = $('#gedhost', dlg.el);
+    const lsGet = () => { try { return localStorage.getItem(dkey); } catch { return null; } };
+    api('GET', `/api/games/${g.id}/guides/${cur.id}/text`).then(r => {
+      if (!host.isConnected || dlg.gv !== cur.id) return;
+      const base = (cur.name || 'guide').replace(/\.[^.]*$/, '');
+      dlg.editor = GuideEditor.mount(host, {
+        name: cur.name, text: r.text, edited: r.edited, draft: lsGet(), fontSize: dlg.gfs || 14, copyName: base + ' (edited).txt', downloadName: /\.(txt|md|text|log)$/i.test(cur.name) ? cur.name : cur.name + '.txt',
+        onFont: px => { dlg.gfs = px; },
+        onSave: async t => { await api('PUT', `/api/games/${g.id}/guides/${cur.id}/text`, undefined, new Blob([t])); try { localStorage.removeItem(dkey); } catch { } await load(); },
+        onRevert: async () => { await api('DELETE', `/api/games/${g.id}/guides/${cur.id}/text`); try { localStorage.removeItem(dkey); } catch { } await load(); },
+        onSaveCopy: async (t, name) => { await api('POST', `/api/games/${g.id}/guides?name=${encodeURIComponent(name)}`, undefined, new Blob([t])); await load(); },
+        loadOriginal: async () => (await api('GET', `/api/games/${g.id}/guides/${cur.id}/text?version=original`)).text,
+        onDraft: d => { try { if (d == null || d.length > 1.5e6) localStorage.removeItem(dkey); else localStorage.setItem(dkey, d); } catch { } },
+        toast, confirm: confirmBox, prompt: (t, l, v) => promptBox(t, l, v),
+      });
+      dlg.keepEditor = () => !!(dlg.editor && (dlg.editor.isEditing() || dlg.editor.isDirty()));
+    }).catch(e => { host.textContent = e.message; });
   } else {
     setHTML(dlg.body, h`<div class="gdrop" data-x="gdrop"><div><b>Attach walkthroughs, route charts or notes</b></div><div class="muted tiny" style="margin:4px 0 10px">Images (PNG, JPEG, GIF, WebP) and text files (.txt, .md, Shift-JIS is fine). Drop files here, paste a screenshot with Ctrl+V, or browse.</div><button class="btn primary" data-x="gadd">${icon('plus')}Add files…</button><input type="file" id="gfile" multiple accept="image/png,image/jpeg,image/gif,image/webp,.txt,.md,.text,.log" hidden></div>
       ${list.length ? h`<div class="gridg">${list.map(x => h`<div class="gitem" data-x="gopen" data-id="${x.id}" tabindex="0" role="button">${x.kind === 'image' ? h`<img src="/guides/${encodeURIComponent(g.id)}/${encodeURIComponent(x.file)}" alt="" loading="lazy">` : h`<div class="gtxt">📄</div>`}<div class="gcap"><span title="${x.name}">${x.name}</span><span class="tiny muted">${fmtSize(x.size)}</span></div><button class="icon-btn gdel" data-x="gdel" data-id="${x.id}" aria-label="Remove ${x.name}">${icon('trash')}</button></div>`)}</div>` : h`<p class="muted" style="text-align:center;margin-top:20px">Nothing attached yet.</p>`}`);
@@ -1944,7 +1960,7 @@ function guideTextZoomInit(dlg) {
   if (!dlg._tkeys) {
     dlg._tkeys = true;
     dlg.el.addEventListener('keydown', e => {
-      if (!$('#gtext', dlg.el)) return;
+      if (!$('#gtext', dlg.el) || $('.ge-ta', dlg.el)) return;
       if (e.key === '+' || e.key === '=') { e.preventDefault(); dlg.textZoom(1); }
       else if (e.key === '-' || e.key === '_') { e.preventDefault(); dlg.textZoom(-1); }
       else if (e.key === '0') { e.preventDefault(); dlg.textZoom(0); }
@@ -2283,7 +2299,7 @@ document.addEventListener('change', guard(async e => {
 
 /* keep open game dialogs in sync after data reloads */
 const _render = render;
-render = function () { _render(); $$('dialog[data-gid]').forEach(d => { if (d.dataset.gid && d._dlg && d._dlg.cur() !== 'edit') d._dlg.rerender(); }); };
+render = function () { _render(); $$('dialog[data-gid]').forEach(d => { if (d.dataset.gid && d._dlg && d._dlg.cur() !== 'edit' && !(d._dlg.keepEditor && d._dlg.keepEditor())) d._dlg.rerender(); }); };
 const _openGame = openGame;
 openGame = function (id, tab) { const dlg = _openGame(id, tab); dlg.el._dlg = dlg; return dlg; };
 

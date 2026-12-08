@@ -27,6 +27,9 @@ type Guide struct {
 	Kind  string    `json:"kind"` // image | text
 	Size  int       `json:"size"`
 	Added time.Time `json:"added"`
+	// Edited: the text has been edited in ShioriBox. The edit lives in its own file next to the imported copy,
+	// which is never changed, so "Revert to original" is always possible.
+	Edited bool `json:"edited,omitempty"`
 }
 
 func (a *App) guideDir(gameID string) string {
@@ -113,28 +116,95 @@ func (a *App) removeGuide(gameID, gid string) {
 	if file != "" {
 		os.Remove(filepath.Join(a.guideDir(gameID), filepath.Base(file)))
 		os.Remove(filepath.Join(a.guideDir(gameID), filepath.Base(file)+".marks.json"))
+		os.Remove(a.editPath(gameID, file))
 	}
 }
 
-func (a *App) guideText(gameID, gid string) (string, error) {
-	var file string
+// editPath is where the edited version of a text guide is kept (UTF-8).
+func (a *App) editPath(gameID, file string) string {
+	return filepath.Join(a.guideDir(gameID), filepath.Base(file)+".edited")
+}
+
+func (a *App) textGuideFile(gameID, gid string) (file string, edited bool) {
 	a.store.View(func(l *Library) {
 		if gm := findGame(l, gameID); gm != nil {
 			for _, g := range gm.Guides {
 				if g.ID == gid && g.Kind == "text" {
-					file = g.File
+					file, edited = g.File, g.Edited
 				}
 			}
 		}
 	})
+	return
+}
+
+// saveGuideEdit stores an edited version of a text guide without touching the imported copy.
+func (a *App) saveGuideEdit(gameID, gid, text string) error {
+	if len(text) > maxGuideText {
+		return errors.New("the text is too large to save (5 MB at most)")
+	}
+	file, _ := a.textGuideFile(gameID, gid)
 	if file == "" {
-		return "", errors.New("attachment not found")
+		return errors.New("attachment not found")
+	}
+	dst := a.editPath(gameID, file)
+	tmp := dst + ".tmp"
+	if err := os.WriteFile(tmp, []byte(text), 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return a.store.Update(func(l *Library) error {
+		if gm := findGame(l, gameID); gm != nil {
+			for i := range gm.Guides {
+				if gm.Guides[i].ID == gid {
+					gm.Guides[i].Edited = true
+				}
+			}
+		}
+		return nil
+	})
+}
+
+// revertGuideEdit throws the edited version away; the guide is the imported copy again.
+func (a *App) revertGuideEdit(gameID, gid string) error {
+	file, _ := a.textGuideFile(gameID, gid)
+	if file == "" {
+		return errors.New("attachment not found")
+	}
+	if err := os.Remove(a.editPath(gameID, file)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return a.store.Update(func(l *Library) error {
+		if gm := findGame(l, gameID); gm != nil {
+			for i := range gm.Guides {
+				if gm.Guides[i].ID == gid {
+					gm.Guides[i].Edited = false
+				}
+			}
+		}
+		return nil
+	})
+}
+
+// guideText returns the text of a guide: the edited version when there is one, unless the original is asked for.
+func (a *App) guideText(gameID, gid string, original bool) (string, bool, error) {
+	file, edited := a.textGuideFile(gameID, gid)
+	if file == "" {
+		return "", false, errors.New("attachment not found")
+	}
+	if edited && !original {
+		if b, err := os.ReadFile(a.editPath(gameID, file)); err == nil {
+			return string(b), true, nil
+		}
 	}
 	b, err := os.ReadFile(filepath.Join(a.guideDir(gameID), filepath.Base(file)))
 	if err != nil {
-		return "", errors.New("the file is missing from the data folder")
+		return "", false, errors.New("the file is missing from the data folder")
 	}
-	return decodeText(b), nil
+	return decodeText(b), false, nil
 }
 
 // Marks: the brush strokes a person draws over a guide image. They live in a small JSON file next to the image

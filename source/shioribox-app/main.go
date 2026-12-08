@@ -576,12 +576,32 @@ func (a *App) routes() http.Handler {
 		writeJSON(w, 200, g)
 	})
 	mux.HandleFunc("GET /api/games/{id}/guides/{gid}/text", func(w http.ResponseWriter, r *http.Request) {
-		t, err := a.guideText(r.PathValue("id"), r.PathValue("gid"))
+		t, edited, err := a.guideText(r.PathValue("id"), r.PathValue("gid"), r.URL.Query().Get("version") == "original")
 		if err != nil {
 			fail(w, 404, err.Error())
 			return
 		}
-		writeJSON(w, 200, map[string]string{"text": t})
+		writeJSON(w, 200, map[string]any{"text": t, "edited": edited})
+	})
+	// the edited text is sent as the plain request body (UTF-8)
+	mux.HandleFunc("PUT /api/games/{id}/guides/{gid}/text", func(w http.ResponseWriter, r *http.Request) {
+		data, err := io.ReadAll(io.LimitReader(r.Body, maxGuideText+1))
+		if err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		if err := a.saveGuideEdit(r.PathValue("id"), r.PathValue("gid"), string(data)); err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		ok(w)
+	})
+	mux.HandleFunc("DELETE /api/games/{id}/guides/{gid}/text", func(w http.ResponseWriter, r *http.Request) {
+		if err := a.revertGuideEdit(r.PathValue("id"), r.PathValue("gid")); err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		ok(w)
 	})
 	mux.HandleFunc("GET /api/games/{id}/guides/{gid}/marks", func(w http.ResponseWriter, r *http.Request) {
 		b, err := a.readMarks(r.PathValue("id"), r.PathValue("gid"))
