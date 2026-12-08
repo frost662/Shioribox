@@ -23,7 +23,6 @@
     <span class="ge-zoom"><button class="btn sm" data-ge="font" data-d="-1" aria-label="Zoom out">A−</button><span class="zpct" id="zpct">100%</span><button class="btn sm" data-ge="font" data-d="1" aria-label="Zoom in">A+</button><button class="btn sm" data-ge="font" data-d="0">Reset</button></span>
   </div>
   <div class="ge-bar ge-tools">
-    <button class="btn sm primary ge-view-only" data-ge="edit" title="Edit this text">✏️ Edit</button>
     <button class="btn sm ge-edit-only" data-ge="undo" title="Undo (Ctrl+Z)">↶ Undo</button>
     <button class="btn sm ge-edit-only" data-ge="redo" title="Redo (Ctrl+Y)">↷ Redo</button>
     <button class="btn sm" data-ge="find" title="Find (Ctrl+F) · Replace (Ctrl+H)">🔍 Find</button>
@@ -31,12 +30,12 @@
     <label class="ge-chk" title="Wrap long lines"><input type="checkbox" data-ge="wrap" checked> Wrap</label>
     <label class="ge-chk" title="Show line numbers (turns wrapping off)"><input type="checkbox" data-ge="lines"> Line numbers</label>
     <span class="ge-grow"></span>
+    <label class="ge-chk ge-edit-only" title="Save automatically a moment after you stop typing"><input type="checkbox" data-ge="auto" checked> Autosave</label>
     <button class="btn sm primary ge-edit-only" data-ge="save" title="Save (Ctrl+S). Your original file is kept.">💾 Save</button>
     <button class="btn sm ge-edit-only" data-ge="copy" title="Keep this as a separate new guide">Save as copy</button>
     <button class="btn sm" data-ge="dl" title="Download the text as a .txt file">Download</button>
     <button class="btn sm ge-has-orig" data-ge="orig" title="Look at the original imported file">View original</button>
     <button class="btn sm ge-has-orig ge-edit-only" data-ge="revert" title="Throw away your edits and go back to the original">Revert to original</button>
-    <button class="btn sm ge-edit-only" data-ge="done" title="Stop editing (changes stay)">Done</button>
   </div>
   <div class="ge-note" hidden></div>
   <div class="ge-find" hidden>
@@ -52,9 +51,9 @@
     <div class="ge-frow ge-edit-only"><input class="ge-ri" placeholder="Replace with" aria-label="Replace with" spellcheck="false"><button class="btn sm" data-ge="repl">Replace</button><button class="btn sm" data-ge="replall">Replace all</button></div>
   </div>
   <div class="ge-goto" hidden>Line <input type="number" min="1" class="ge-gi" aria-label="Line number" style="width:100px"> <button class="btn sm" data-ge="gogo">Go</button> <button class="btn sm" data-ge="gclose" aria-label="Close">✕</button> <span class="tiny muted ge-gmax"></span></div>
-  <div class="ge-body"><div class="ge-gut" hidden aria-hidden="true"></div><textarea class="gtext ge-ta" id="gtext" spellcheck="false" readonly autocomplete="off" autocapitalize="off"></textarea></div>
+  <div class="ge-body"><div class="ge-gut" hidden aria-hidden="true"></div><textarea class="gtext ge-ta" id="gtext" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea></div>
   <div class="ge-status tiny muted"></div>
-  <div class="tiny muted ge-help">Ctrl+S save · Ctrl+Z / Ctrl+Y undo / redo · Ctrl+F find · Ctrl+H replace · Ctrl+G go to line · Ctrl + mouse wheel zoom · Esc then Tab leaves the text box</div>
+  <div class="tiny muted ge-help">Ctrl+S save · Ctrl+Z / Ctrl+Y undo / redo · Ctrl+F find · Ctrl+H replace · Ctrl+G go to line · Ctrl + mouse wheel zoom</div>
 </div>`;
 
   function mount(host, o) {
@@ -62,7 +61,7 @@
     const $ = s => host.querySelector(s);
     const root = $('.ge'), ta = $('.ge-ta'), gut = $('.ge-gut'), statusEl = $('.ge-status'), note = $('.ge-note');
     const findBox = $('.ge-find'), fi = $('.ge-fi'), ri = $('.ge-ri'), countEl = $('.ge-count'), gotoBox = $('.ge-goto'), gi = $('.ge-gi');
-    const st = { saved: o.text, edited: !!o.edited, editing: false, showOrig: false, work: '', origText: null, undo: [], redo: [], chars: 0, prev: o.text, draftTimer: 0, statTimer: 0, dead: false, fs: o.fontSize || 14 };
+    const st = { saved: o.text, edited: !!o.edited, editing: true, showOrig: false, work: '', origText: null, undo: [], redo: [], chars: 0, prev: o.text, draftTimer: 0, statTimer: 0, dead: false, fs: o.fontSize || 14 };
     const opt = { case: false, word: false, regex: false };
 
     $('.ge-name').textContent = o.name;
@@ -171,7 +170,7 @@
         const line = countLines(v.slice(0, a)), col = a - v.lastIndexOf('\n', a - 1);
         const words = (v.match(/\S+/g) || []).length;
         statusEl.textContent = `Ln ${num(line)}, Col ${num(col)}${b > a ? ` (${num(b - a)} selected)` : ''} · ${num(countLines(v))} lines · ${num(words)} words · ${num(v.length)} characters · ` +
-          (st.showOrig ? 'Original file (read-only)' : dirty() ? 'Unsaved changes' : st.edited ? 'Saved — your original is kept' : st.editing ? 'No changes yet' : 'Read-only');
+          (st.showOrig ? 'Original file (read-only)' : dirty() ? 'Unsaved changes' : st.edited ? 'Saved — your original is kept' : 'No changes yet');
       }, 90);
     }
     ['keyup', 'mouseup', 'focus'].forEach(ev => ta.addEventListener(ev, stats));
@@ -285,6 +284,8 @@
     function draftSoon() {
       clearTimeout(st.draftTimer);
       st.draftTimer = setTimeout(flushDraft, 900);
+      clearTimeout(st.autoTimer);
+      if (host.querySelector('[data-ge=auto]').checked && dirty()) st.autoTimer = setTimeout(() => save(true), 1500);
     }
     function flushDraft() {
       clearTimeout(st.draftTimer);
@@ -294,11 +295,12 @@
     }
     let busy = false;
     const run = async f => { if (busy) return; busy = true; try { await f(); } catch (e) { msg(e.message || String(e), 'err'); } finally { busy = false; } };
-    const save = () => run(async () => {
-      if (!st.editing || st.showOrig) return;
+    const save = quiet => run(async () => {
+      if (!st.editing || st.showOrig || !dirty()) return;
       const v = ta.value;
       await o.onSave(v);
-      st.saved = v; st.edited = true; setNote(''); flushDraft(); sync(); msg('Saved. Your original file is unchanged.', 'ok');
+      st.saved = v; st.edited = true; setNote(''); flushDraft(); sync(); if (quiet !== true) msg('Saved. Your original file is unchanged.', 'ok');
+      if (dirty()) draftSoon();
     });
     const saveCopy = () => run(async () => {
       const name = o.prompt ? await o.prompt('Save as a new guide', 'File name', o.copyName || 'guide (edited).txt') : o.copyName;
@@ -345,7 +347,7 @@
     host.addEventListener('keydown', e => {
       const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase(), inTa = e.target === ta;
       if (mod && !e.altKey) {
-        if (k === 's') { e.preventDefault(); save(); return; }
+        if (k === 's') { e.preventDefault(); save(false); return; }
         if (k === 'f') { e.preventDefault(); openFind(false); return; }
         if (k === 'h') { e.preventDefault(); openFind(true); return; }
         if (k === 'g') { e.preventDefault(); goBox(true); return; }
@@ -361,7 +363,7 @@
       if (e.key === 'Escape') {
         if (!findBox.hidden) { e.preventDefault(); e.stopPropagation(); closeFind(); return; }
         if (!gotoBox.hidden) { e.preventDefault(); e.stopPropagation(); gotoBox.hidden = true; ta.focus({ preventScroll: true }); return; }
-        if (inTa && !ta.readOnly) { e.preventDefault(); e.stopPropagation(); ta.blur(); host.querySelector('[data-ge=done]').focus(); return; }
+        if (inTa && !ta.readOnly) { e.preventDefault(); e.stopPropagation(); ta.blur(); (host.querySelector('[data-ge=save]') || ta).focus(); return; }
         return;
       }
       if (inTa && !ta.readOnly && e.key === 'Tab') {
@@ -390,7 +392,7 @@
       else if (k === 'fclose') closeFind();
       else if (k === 'repl') replaceOne();
       else if (k === 'replall') replaceAll();
-      else if (k === 'save') save();
+      else if (k === 'save') save(false);
       else if (k === 'copy') saveCopy();
       else if (k === 'dl') download();
       else if (k === 'revert') revert();
@@ -413,7 +415,7 @@
     return {
       isDirty: dirty,
       isEditing: () => st.editing && !st.dead,
-      destroy() { flushDraft(); st.dead = true; clearTimeout(st.statTimer); clearTimeout(cTimer); cancelAnimationFrame(lnRaf); document.removeEventListener('selectionchange', onSel); dlgEl && dlgEl.removeEventListener('close', onClose); },
+      destroy() { clearTimeout(st.autoTimer); if (dirty() && host.querySelector('[data-ge=auto]').checked) save(true); flushDraft(); st.dead = true; clearTimeout(st.statTimer); clearTimeout(cTimer); cancelAnimationFrame(lnRaf); document.removeEventListener('selectionchange', onSel); dlgEl && dlgEl.removeEventListener('close', onClose); },
     };
   }
   window.GuideEditor = { mount };
